@@ -40,7 +40,8 @@ and settings stay where they were; delete the old `NiSHNotes.exe` once the new o
   A small bar above the table adds and removes rows and columns; right-click a cell for more.
   Rows stay on the ruled lines.
 - **Margin notes.** The narrow column left of the red line is its own little text area, for dates,
-  keywords or reminders next to your page.
+  keywords or reminders next to your page. A margin note follows its line: when lines are added or removed above it,
+  it moves with them.
 - **Voice memos.** Click the microphone at the top of the page, talk, and click **Stop and save**.
   The memo appears in the margin on the line you were writing on. Click it for a small player (play and
   pause, a bar to move through it, delete). Press and hold, then drag it to another line of the margin

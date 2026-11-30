@@ -70,7 +70,10 @@
   // (a table inside a table can't be edited sensibly and broke the page's lines).
   function copyClean(src, dst, inTable) {
     for (const n of Array.from(src.childNodes)) {
-      if (n.nodeType === 3) { dst.appendChild(document.createTextNode(n.nodeValue)); continue; }
+      if (n.nodeType === 3) {
+        if (/\n/.test(n.nodeValue) && !n.nodeValue.trim() && !(dst.closest && dst.closest('pre'))) continue;   // the line breaks between <p>s in web pages
+        dst.appendChild(document.createTextNode(n.nodeValue)); continue;
+      }
       if (n.nodeType !== 1) continue;
       const tag = n.tagName.toUpperCase();
       if (DROP.has(tag) || tag.includes(':')) continue;
@@ -127,13 +130,23 @@
   }
   const INLINE_RE = /\b(st-title|st-sub|st-body|f-hand|f-clean|f-serif|f-mono)\b/;
   const LOOSE_SPAN = 'span:not(.st-title):not(.st-sub):not(.st-body):not(.f-hand):not(.f-clean):not(.f-serif):not(.f-mono)';
+  // A selection of whole lines (triple-click, Shift+Down) ends at the start of the next line, so
+  // the copy carried an empty line along, and pasting added it. Empty lines at the edges go.
+  function trimEdges(html) {
+    const box = document.createElement('div'); box.innerHTML = html;
+    const empty = (n) => n && ((n.nodeType === 3 && !n.nodeValue.trim()) ||
+      (n.nodeType === 1 && (n.tagName === 'BR' || (/^(DIV|H1|H2|H3|PRE)$/.test(n.tagName) && !n.textContent.trim() && !n.querySelector('li, table, [data-memo]')))));
+    while (box.childNodes.length > 1 && empty(box.lastChild)) box.lastChild.remove();
+    while (box.childNodes.length > 1 && empty(box.firstChild)) box.firstChild.remove();
+    return box.innerHTML;
+  }
   const memoLabel = (sec) => 'Voice memo ' + Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
 
   // ---------- keeping the live page tidy ----------
   // The browser adds styled <span>s when lines are joined or text is pasted (a body line joined
   // onto a heading came out small inside it, then grew on reopening), and can put a list inside
   // a heading. This puts things right after every change, keeping the cursor where it was.
-  const UNTIDY = LOOSE_SPAN + ', font, a, [style], :is(h1, h2, h3, pre) :is(ul, ol, table, div, h1, h2, h3, pre), td table, :scope > div > :is(ul, ol, table)';
+  const UNTIDY = LOOSE_SPAN + ', font, a, [style], :is(h1, h2, h3, pre) :is(ul, ol, table, div, h1, h2, h3, pre), td table, :scope > div > :is(ul, ol, table, div, h1, h2, h3, pre)';
   // Where the selection is, as (text node number, offset): tidying only moves text nodes, it
   // never splits, joins or reorders them, so the same numbers find the same places afterwards.
   function selOffsets(ed) {
@@ -172,7 +185,10 @@
       if (h.isConnected && h.querySelector('ul, ol, table, div, h1, h2, h3, pre')) unwrap(h);
     }
     for (const d of Array.from(ed.querySelectorAll(':scope > div'))) {
-      if (d.querySelector(':scope > :is(ul, ol, table)')) unwrap(d);
+      if (d.querySelector(':scope > :is(ul, ol, table, div, h1, h2, h3, pre)')) {
+        for (const c of Array.from(d.childNodes)) if (c.nodeType === 1 && c.tagName === 'BR' && d.children.length > 1) c.remove();
+        unwrap(d);
+      }
     }
     for (const t of Array.from(ed.querySelectorAll('td table'))) {
       if (!t.isConnected) continue;
@@ -419,6 +435,7 @@
     }
     if (hit && !editor.textContent.trim() && !editor.querySelector('li, table')) editor.innerHTML = '<h1><br></h1>';
     decorateMemos(); applySpell();
+    resetLines(); requestAnimationFrame(resetLines);
     ink.strokes = Array.isArray(doc.ink) ? doc.ink : [];
     renderInk(); updateEmpty(); syncInkButtons();
     activeHistId = pageId || null;
@@ -795,7 +812,7 @@
   function applyFont(font) {
     currentFont = FONTS.some(([k]) => k === font) ? font : 'hand';
     for (const [k] of FONTS) document.body.classList.toggle('font-' + k, k === currentFont);
-    queueChips();
+    queueChips(); requestAnimationFrame(resetLines);
   }
 
   async function changeFolder() {
@@ -994,7 +1011,7 @@
         if (li && li.hasAttribute('data-checked') && !li.textContent.trim()) li.removeAttribute('data-checked');
       }
       updateEmpty(); changed(); histTyping(); if (!fmt.hidden) syncFormat();
-      if (el === editor) { titleChanged(); queueChips(); }
+      if (el === editor) { syncMargin(); titleChanged(); queueChips(); }
     });
     el.addEventListener('beforeinput', (e) => {         // the browser's own undo would skip the drawing
       if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') { e.preventDefault(); if (e.inputType === 'historyUndo') undo(); else redo(); }
@@ -1010,7 +1027,7 @@
       const html = cd.getData('text/html'), text = cd.getData('text/plain');
       if (html && !pastePlain) {
         // No tables inside a table, and none in the margin: they come in as lines of text.
-        let clean = sanitize(html, el === margin || !!blockAt('TD'));
+        let clean = trimEdges(sanitize(html, el === margin || !!blockAt('TD')));
         // A word or one line goes into the line you are on, in that line's style (bold and
         // italic stay). Whole lines pasted onto an empty line keep their own style.
         const box = document.createElement('div'); box.innerHTML = clean;
@@ -1018,8 +1035,8 @@
         const line = lineAt(el);
         if (only && !(line && !line.textContent.trim() && only.tagName !== 'DIV')) clean = only.innerHTML;
         if (clean.replace(/<br>/g, '')) document.execCommand('insertHTML', false, clean);
-        else if (text) document.execCommand('insertText', false, text);
-      } else if (text) document.execCommand('insertText', false, text);
+        else if (text) document.execCommand('insertText', false, text.replace(/\r\n?/g, '\n').replace(/\n+$/, ''));
+      } else if (text) document.execCommand('insertText', false, text.replace(/\r\n?/g, '\n').replace(/\n+$/, ''));
       pastePlain = false;
       tidy(el); afterEdit(); histCommit();
     });
@@ -1028,8 +1045,8 @@
     const copyOut = (e) => {
       const s = getSelection(); if (!s.rangeCount || s.isCollapsed || !el.contains(s.anchorNode)) return false;
       const box = document.createElement('div'); box.appendChild(s.getRangeAt(0).cloneContents());
-      e.clipboardData.setData('text/html', sanitize(box.innerHTML));
-      e.clipboardData.setData('text/plain', s.toString());
+      e.clipboardData.setData('text/html', trimEdges(sanitize(box.innerHTML)));
+      e.clipboardData.setData('text/plain', s.toString().replace(/\n+$/, ''));
       e.preventDefault();
       return true;
     };
@@ -1118,7 +1135,63 @@
     document.execCommand(cmd, false, val);
     tidy(activeEd()); afterEdit(); histCommit();
   }
-  function afterEdit() { updateEmpty(); changed(); syncFormat(); queueChips(); titleChanged(); }
+  function afterEdit() { syncMargin(); updateEmpty(); changed(); syncFormat(); queueChips(); titleChanged(); }
+
+  // ---------- margin notes follow their line ----------
+  // The page's lines are measured after every change. When lines are added or removed above a
+  // margin note (Enter, paste, a line that wraps, deleting lines), the note moves with its line.
+  const LINE_PX = 32;
+  let lineMap = null;                               // page line or list item or table row -> { s: first line, n: lines }
+  function lineUnits() {
+    return Array.from(editor.querySelectorAll(':scope > :not(ul):not(ol):not(table), :scope > ul > li, :scope > ol > li, :scope > table tr'));
+  }
+  function measureLines() {
+    const top = editor.getBoundingClientRect().top + 8, map = new Map();
+    for (const u of lineUnits()) {
+      const r = u.getBoundingClientRect();
+      map.set(u, { s: Math.round((r.top - top) / LINE_PX), n: Math.max(1, Math.round(r.height / LINE_PX)) });
+    }
+    return map;
+  }
+  function resetLines() { lineMap = editor.isConnected ? measureLines() : null; }
+  function syncMargin() {
+    if (!lineMap) { resetLines(); return; }
+    const old = lineMap, now = measureLines(); lineMap = now;
+    const items = [], mTop = margin.getBoundingClientRect().top + 8;
+    for (const c of Array.from(margin.children)) {
+      if (!c.textContent.trim() && !c.matches('[data-memo]') && !c.querySelector('li, table, [data-memo]')) continue;
+      const r = c.getBoundingClientRect();
+      items.push({ el: c, s: Math.round((r.top - mTop) / LINE_PX), n: Math.max(1, Math.round(r.height / LINE_PX)) });
+    }
+    if (!items.length) return;
+    const units = Array.from(old.entries()).sort((a, b) => a[1].s - b[1].s);
+    const mapLine = (L) => {
+      let i = -1;
+      for (let k = 0; k < units.length && units[k][1].s <= L; k++) i = k;
+      if (i < 0) return L;
+      const [node, u] = units[i], nu = now.get(node);
+      if (nu && node.isConnected) return L < u.s + u.n ? nu.s + Math.min(L - u.s, nu.n - 1) : nu.s + nu.n + (L - u.s - u.n);
+      for (let k = i - 1; k >= 0; k--) {                // its line was deleted: the line it was joined to
+        const v = now.get(units[k][0]);
+        if (v && units[k][0].isConnected) return v.s + v.n - 1 + Math.max(0, L - (u.s + u.n - 1));
+      }
+      return L;
+    };
+    let moved = false;
+    for (const it of items) { it.t = mapLine(it.s); if (it.t !== it.s) moved = true; }
+    if (!moved) return;
+    const kept = selOffsets(margin);
+    items.sort((a, b) => a.t - b.t);
+    const out = []; let line = 0;
+    for (const it of items) {
+      const t = Math.max(it.t, line);
+      for (; line < t; line++) { const d = document.createElement('div'); d.appendChild(document.createElement('br')); out.push(d); }
+      out.push(it.el); line = t + it.n;
+    }
+    margin.replaceChildren(...out);
+    setOffsets(margin, kept);
+    lineMap = measureLines();
+  }
   function setBlock(tag) {
     if (!activeId || ink.on) return;
     ensureFocus();
@@ -1435,7 +1508,7 @@
     hist.i = j;
     const st = hist.stack[j];
     editor.innerHTML = st.text; margin.innerHTML = st.margin; ink.strokes = st.ink.slice();
-    decorateMemos(); renderInk(); updateEmpty(); restoreCaret(st.caret);
+    decorateMemos(); renderInk(); resetLines(); updateEmpty(); restoreCaret(st.caret);
     changed(); syncUndo(); placeChips();
     if (!fmt.hidden) syncFormat();
     return true;
@@ -1566,6 +1639,7 @@
     });
   }
   window.addEventListener('resize', queueChips);
+  window.addEventListener('resize', () => requestAnimationFrame(resetLines));
 
   // ---------- Scribble ----------
   function strokePath(s) {
@@ -2256,6 +2330,17 @@
       check('a ticked item is announced as done', /Done/.test(getComputedStyle(li, '::before').content));
       margin.focus(); margin.innerHTML = '<div>Margin note</div>'; margin.dispatchEvent(new InputEvent('input', { bubbles: true }));
       check('margin column is separate from the page', margin.textContent === 'Margin note' && !editor.textContent.includes('Margin note'));
+      editor.insertAdjacentHTML('beforeend', '<div>Line A</div><div>Line B</div>'); editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      margin.innerHTML = ''; const lineOfB = Math.round((Array.from(editor.children).pop().getBoundingClientRect().top - editor.getBoundingClientRect().top - 8) / 32);
+      for (let i = 0; i < lineOfB; i++) margin.insertAdjacentHTML('beforeend', '<div><br></div>');
+      margin.insertAdjacentHTML('beforeend', '<div>Note B</div>'); resetLines();
+      selectText(editor, 'Line A'); getSelection().collapseToEnd(); document.execCommand('insertParagraph');
+      const noteAt = Math.round((Array.from(margin.children).find((x) => x.textContent === 'Note B').getBoundingClientRect().top - margin.getBoundingClientRect().top - 8) / 32);
+      check('a margin note moves down with its line when a line is added above it', noteAt === lineOfB + 1);
+      document.execCommand('delete');
+      const noteBack = Math.round((Array.from(margin.children).find((x) => x.textContent === 'Note B').getBoundingClientRect().top - margin.getBoundingClientRect().top - 8) / 32);
+      check('and moves back up when the line is removed', noteBack === lineOfB);
+      Array.from(editor.children).slice(-2).forEach((x) => x.remove()); margin.innerHTML = '<div>Margin note</div>'; editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
       selectText(editor, 'Hello'); key(editor, 'Escape');
       check('Esc with text selected deselects it', getSelection().isCollapsed && document.activeElement === editor);
       editor.focus(); key(document.body, 'F6');
